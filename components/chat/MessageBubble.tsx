@@ -443,15 +443,30 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             <span>{timeString}</span>
             {isSelf && !isDeleted && (
               <span className="flex-shrink-0">
-                {message.status === 'read' ? (
-                  <CheckCheck className="w-3.5 h-3.5 text-[#5D7E30] stroke-[2.5]" />
-                ) : message.status === 'delivered' ? (
-                  <CheckCheck className="w-3.5 h-3.5 text-zinc-500 stroke-[2]" />
-                ) : message.status === 'sent' ? (
-                  <Check className="w-3.5 h-3.5 text-zinc-500 stroke-[2]" />
-                ) : (
-                  <Clock className="w-3 h-3 text-zinc-400" />
-                )}
+                {(() => {
+                  const isRead =
+                    message.status === 'read' &&
+                    Array.isArray(message.readBy) &&
+                    message.readBy.some((r: any) => {
+                      const id = typeof r === 'object' && r !== null ? r._id : r;
+                      return id && id !== currentUserId;
+                    });
+
+                  if (isRead) {
+                    return (
+                      <CheckCheck className="w-3.5 h-3.5 text-[#34B7F1] stroke-[2.5]" />
+                    );
+                  }
+                  if (message.status === 'delivered') {
+                    return (
+                      <CheckCheck className="w-3.5 h-3.5 text-black stroke-[2]" />
+                    );
+                  }
+                  if (message.status === 'sent') {
+                    return <Check className="w-3.5 h-3.5 text-black stroke-[2]" />;
+                  }
+                  return <Clock className="w-3 h-3 text-black" />;
+                })()}
               </span>
             )}
           </div>

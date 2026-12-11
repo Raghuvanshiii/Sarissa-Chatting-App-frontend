@@ -328,11 +328,30 @@ export const Sidebar: React.FC = () => {
                     <div className="flex items-center gap-1.5 truncate text-xs font-cute text-[#7C5362]">
                       {isOwnLastMessage && !conv.lastMessage?.deletedForEveryone && (
                         <span className="flex-shrink-0">
-                          {conv.lastMessage?.status === 'read' ? (
-                            <CheckCheck className="w-3.5 h-3.5 text-[#E05375] stroke-[2.4]" />
-                          ) : (
-                            <Check className="w-3.5 h-3.5 text-[#9A707E]" />
-                          )}
+                          {(() => {
+                            const currentUserId = user?._id;
+                            const isRead =
+                              conv.lastMessage?.status === 'read' &&
+                              Array.isArray(conv.lastMessage?.readBy) &&
+                              conv.lastMessage.readBy.some((r: any) => {
+                                const id = typeof r === 'object' && r !== null ? r._id : r;
+                                return id && id !== currentUserId;
+                              });
+
+                            if (isRead) {
+                              return (
+                                <CheckCheck className="w-3.5 h-3.5 text-[#34B7F1] stroke-[2.4]" />
+                              );
+                            }
+                            if (conv.lastMessage?.status === 'delivered') {
+                              return (
+                                <CheckCheck className="w-3.5 h-3.5 text-black stroke-[2]" />
+                              );
+                            }
+                            return (
+                              <Check className="w-3.5 h-3.5 text-black" />
+                            );
+                          })()}
                         </span>
                       )}
                       <span className={`truncate ${conv.lastMessage?.deletedForEveryone ? 'italic text-[#9A707E]' : ''}`}>

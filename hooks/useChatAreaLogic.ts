@@ -514,19 +514,24 @@ export function useChatAreaLogic() {
     }
   }, [activeConversation, clearLocalMessages]);
 
-  // Typing debounce handler
+  // Typing debounce handler (4-second pause)
   const handleComposerChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
     setComposerText(val);
 
     if (!activeConversation || !isAuthenticated) return;
 
-    sendTypingIndicator(activeConversation._id, true);
+    if (val.trim().length > 0) {
+      sendTypingIndicator(activeConversation._id, true);
 
-    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-    typingTimerRef.current = setTimeout(() => {
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = setTimeout(() => {
+        sendTypingIndicator(activeConversation._id, false);
+      }, 4000);
+    } else {
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
       sendTypingIndicator(activeConversation._id, false);
-    }, 2000);
+    }
   }, [activeConversation, isAuthenticated, sendTypingIndicator]);
 
   // Send message handler

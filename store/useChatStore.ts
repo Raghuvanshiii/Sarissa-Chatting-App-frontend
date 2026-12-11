@@ -173,6 +173,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
 
     if (conversation) {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        try {
+          const cached = window.localStorage.getItem(`sarissa_web_msgs_${conversation._id}`);
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              set((state) => ({
+                messages: {
+                  ...state.messages,
+                  [conversation._id]: parsed,
+                },
+              }));
+            }
+          }
+        } catch {}
+      }
+
       socketService.joinConversation(conversation._id);
       get().fetchMessages(conversation._id);
       get().markConversationAsRead(conversation._id);
@@ -475,14 +492,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
   fetchMessages: async (conversationId: string) => {
     set({ isLoadingMessages: true });
     try {
-      const res = await apiService.getConversationMessages(conversationId);
-      set((state) => ({
-        messages: {
-          ...state.messages,
-          [conversationId]: res.messages,
-        },
-        isLoadingMessages: false,
-      }));
+      const res = await apiService.getConversationMessages(conversationId, 1, 100);
+      set((state) => {
+        const existing = state.messages[conversationId] || [];
+        const seen = new Set();
+        const merged: Message[] = [];
+        for (const m of [...existing, ...res.messages]) {
+          const id = (m._id || (m as any).id)?.toString();
+          if (id && seen.has(id)) continue;
+          if (id) seen.add(id);
+          merged.push(m);
+        }
+        merged.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+        if (typeof window !== 'undefined' && window.localStorage) {
+          try {
+            window.localStorage.setItem(`sarissa_web_msgs_${conversationId}`, JSON.stringify(merged.slice(-200)));
+          } catch {}
+        }
+
+        return {
+          messages: {
+            ...state.messages,
+            [conversationId]: merged,
+          },
+          isLoadingMessages: false,
+        };
+      });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to fetch messages';
       set({ error: msg, isLoadingMessages: false });
@@ -551,14 +587,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
   receiveMessage: (message: Message) => {
     const convId = message.conversationId;
     const senderId = typeof message.senderId === 'object' ? message.senderId._id : message.senderId;
+    const currentUserId = useAuthStore.getState().user?._id;
+    const isSelf = Boolean(currentUserId && senderId && String(currentUserId) === String(senderId));
     const isActive = get().activeConversation?._id === convId;
 
-    if (isActive) {
-      socketService.sendDeliveryReceipt(convId, message._id);
-      socketService.sendReadReceipt(convId, [message._id]);
-      apiService.markConversationAsRead(convId).catch(() => {});
-    } else {
-      socketService.sendDeliveryReceipt(convId, message._id);
+    // Acknowledge delivery / read ONLY if received from partner, never for own sent messages
+    if (!isSelf) {
+      if (isActive) {
+        socketService.sendDeliveryReceipt(convId, message._id);
+        socketService.sendReadReceipt(convId, [message._id]);
+        apiService.markConversationAsRead(convId).catch(() => {});
+      } else {
+        socketService.sendDeliveryReceipt(convId, message._id);
+      }
     }
 
     set((state) => {
@@ -597,6 +638,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
           status: 'online',
           lastSeen: message.createdAt || new Date().toISOString(),
         };
+      }
+
+      if (typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.setItem(`sarissa_web_msgs_${convId}`, JSON.stringify(updatedMessages.slice(-200)));
+        } catch {}
       }
 
       return {
@@ -718,6 +765,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   updateMessageStatus: (conversationId, messageIds, status) => {
+    if (!conversationId || !Array.isArray(messageIds) || messageIds.length === 0) return;
+
     set((state) => {
       const currentList = state.messages[conversationId] || [];
       const updatedMessages = currentList.map((m) => {
@@ -726,22 +775,48 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         return m;
       });
+
+      const updatedConversations = state.conversations.map((c) => {
+        if (c._id === conversationId && c.lastMessage) {
+          if (messageIds.includes(c.lastMessage._id)) {
+            return {
+              ...c,
+              lastMessage: {
+                ...c.lastMessage,
+                status,
+              },
+            };
+          }
+        }
+        return c;
+      });
+
       return {
         messages: {
           ...state.messages,
           [conversationId]: updatedMessages,
         },
+        conversations: updatedConversations,
       };
     });
   },
 
   handleReadReceipt: (conversationId, readerId, messageIds) => {
+    const currentUserId = useAuthStore.getState().user?._id;
+    // Safety guard: if reader is the current user, ignore (do not mark own messages as read)
+    if (currentUserId && readerId && String(currentUserId) === String(readerId)) {
+      return;
+    }
+
+    if (!conversationId || !Array.isArray(messageIds) || messageIds.length === 0) return;
+
     set((state) => {
       const currentList = state.messages[conversationId] || [];
       const updatedMessages = currentList.map((m) => {
-        const shouldMark = messageIds && messageIds.length > 0 ? messageIds.includes(m._id) : true;
-        if (shouldMark) {
-          const currentReadBy = (m.readBy || []).map((u) => (typeof u === 'object' ? (u as { _id: string })._id : u));
+        if (messageIds.includes(m._id)) {
+          const currentReadBy = (m.readBy || []).map((u) =>
+            typeof u === 'object' ? (u as { _id: string })._id : u
+          );
           return {
             ...m,
             status: 'read' as MessageDeliveryStatus,
@@ -750,11 +825,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         return m;
       });
+
+      const updatedConversations = state.conversations.map((c) => {
+        if (c._id === conversationId && c.lastMessage) {
+          if (messageIds.includes(c.lastMessage._id)) {
+            return {
+              ...c,
+              lastMessage: {
+                ...c.lastMessage,
+                status: 'read' as MessageDeliveryStatus,
+              },
+            };
+          }
+        }
+        return c;
+      });
+
       return {
         messages: {
           ...state.messages,
           [conversationId]: updatedMessages,
         },
+        conversations: updatedConversations,
       };
     });
   },
@@ -931,6 +1023,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
         updatedMessages = currentList.filter((m) => !messageIds.includes(m._id));
       } else {
         updatedMessages = currentList;
+      }
+
+      if (typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.setItem(
+            `sarissa_web_msgs_${conversationId}`,
+            JSON.stringify(updatedMessages.slice(-200))
+          );
+        } catch {}
       }
 
       // Also update conversations lastMessage preview if affected
